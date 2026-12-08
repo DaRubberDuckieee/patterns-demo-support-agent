@@ -367,6 +367,35 @@ def test_modify_pending_order_items(
     assert response.content == "Error: Non-pending order cannot be modified"
 
 
+def test_modify_pending_order_items_uses_each_replacement_variant(
+    retail_db: RetailDB, modify_pending_order_items_call: ToolCall
+):
+    order = retail_db.orders["#W0000000"]
+    original = order.items[0]
+    order.items.append(original.model_copy(deep=True))
+    variants = retail_db.products[original.product_id].variants
+    first_replacement = variants["1008292231"]
+    second_replacement = Variant(
+        item_id="1008292232",
+        price=34.99,
+        available=True,
+        options={"size": "S", "color": "red"},
+    )
+    variants[second_replacement.item_id] = second_replacement
+    modify_pending_order_items_call.arguments.update(
+        item_ids=[original.item_id, original.item_id],
+        new_item_ids=[first_replacement.item_id, second_replacement.item_id],
+    )
+
+    response = get_environment(retail_db).get_response(modify_pending_order_items_call)
+    items = Order.model_validate_json(response.content).items
+
+    assert [(item.item_id, item.price, item.options) for item in items] == [
+        (replacement.item_id, replacement.price, replacement.options)
+        for replacement in (first_replacement, second_replacement)
+    ]
+
+
 @pytest.fixture
 def modify_pending_order_payment_call() -> ToolCall:
     return ToolCall(
