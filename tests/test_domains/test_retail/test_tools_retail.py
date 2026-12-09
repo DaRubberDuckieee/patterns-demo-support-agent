@@ -367,6 +367,48 @@ def test_modify_pending_order_items(
     assert response.content == "Error: Non-pending order cannot be modified"
 
 
+def test_modify_pending_order_items_uses_each_replacement_variant():
+    environment = get_environment()
+    order_id = "#W9348897"
+    original_order = environment.tools.get_order_details(order_id).model_copy(deep=True)
+    response = environment.get_response(
+        ToolCall(
+            id="multi-item-swap",
+            name="modify_pending_order_items",
+            arguments={
+                "order_id": order_id,
+                "item_ids": ["6117189161", "7453605304", "3799046073"],
+                "new_item_ids": ["6700049080", "5320792178", "3234800602"],
+                "payment_method_id": "credit_card_8853416",
+            },
+        )
+    )
+
+    order = Order.model_validate_json(response.content)
+    camera, umbrella, lamp, shirt, backpack = order.items
+    assert (camera.item_id, camera.price, camera.options) == (
+        "6700049080",
+        466.75,
+        {"resolution": "4K", "waterproof": "yes", "color": "black"},
+    )
+    assert (lamp.item_id, lamp.price, lamp.options) == (
+        "5320792178",
+        135.24,
+        {"color": "black", "brightness": "medium", "power source": "AC adapter"},
+    )
+    assert (shirt.item_id, shirt.price, shirt.options) == (
+        "3234800602",
+        46.66,
+        {"color": "red", "size": "L", "material": "cotton", "style": "v-neck"},
+    )
+    assert umbrella == original_order.items[1]
+    assert backpack == original_order.items[4]
+    assert sum(item.price for item in order.items) == pytest.approx(1130.85)
+    assert order.payment_history[-1].transaction_type == "refund"
+    assert order.payment_history[-1].amount == pytest.approx(36.13)
+    assert environment.tools.get_order_details(order_id) == order
+
+
 @pytest.fixture
 def modify_pending_order_payment_call() -> ToolCall:
     return ToolCall(
