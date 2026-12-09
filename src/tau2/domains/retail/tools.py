@@ -1,11 +1,13 @@
 """Toolkit for the retail domain."""
 
 import json
+from collections import Counter, defaultdict, deque
 from typing import List
 
 from tau2.domains.retail.data_model import (
     GiftCard,
     Order,
+    OrderItem,
     OrderPayment,
     PaymentMethod,
     Product,
@@ -527,33 +529,32 @@ class RetailTools(ToolKitBase):  # Tools
         if order.status != "pending":
             raise ValueError("Non-pending order cannot be modified")
 
-        # Check if the items to be modified exist. There can be duplicate items in the list.
-        all_item_ids = [item.item_id for item in order.items]
-        for item_id in item_ids:
-            if item_ids.count(item_id) > all_item_ids.count(item_id):
+        # Match each request to a distinct order line, even for duplicate IDs.
+        items_by_id: dict[str, deque[OrderItem]] = defaultdict(deque)
+        for item in order.items:
+            items_by_id[item.item_id].append(item)
+        for item_id, count in Counter(item_ids).items():
+            if count > len(items_by_id[item_id]):
                 raise ValueError(f"{item_id} not found")
 
         # Check new items exist, match old items, and are available
         if len(item_ids) != len(new_item_ids):
             raise ValueError("The number of items to be exchanged should match")
 
+        replacements: list[tuple[OrderItem, str, Variant]] = []
         diff_price = 0
         for item_id, new_item_id in zip(item_ids, new_item_ids):
             if item_id == new_item_id:
                 raise ValueError(
                     "The new item id should be different from the old item id"
                 )
-            item = next((item for item in order.items if item.item_id == item_id), None)
-            if item is None:
-                raise ValueError(f"Item {item_id} not found")
-            product_id = item.product_id
-            variant = self._get_variant(product_id, new_item_id)
+            item = items_by_id[item_id].popleft()
+            variant = self._get_variant(item.product_id, new_item_id)
             if not variant.available:
                 raise ValueError(f"New item {new_item_id} not found or available")
 
-            old_price = item.price
-            new_price = variant.price
-            diff_price += new_price - old_price
+            replacements.append((item, new_item_id, variant))
+            diff_price += variant.price - item.price
 
         # Check if the payment method exists
         payment_method = self._get_payment_method(order.user_id, payment_method_id)
@@ -575,13 +576,10 @@ class RetailTools(ToolKitBase):  # Tools
             payment_method.balance = round(payment_method.balance, 2)
 
         # Modify the order
-        for item_id, new_item_id in zip(item_ids, new_item_ids):
-            item = next((item for item in order.items if item.item_id == item_id), None)
-            if item is None:
-                raise ValueError(f"Item {item_id} not found")
+        for item, new_item_id, variant in replacements:
             item.item_id = new_item_id
             item.price = variant.price
-            item.options = variant.options
+            item.options = variant.options.copy()
         order.status = "pending (item modified)"
 
         return order
